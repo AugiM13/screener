@@ -546,6 +546,16 @@
     <div class="bar"><h2 id="betlog-title">Bet log · Pending &amp; Results</h2><button type="button" class="primary" id="refreshBetResults">Refresh game results (ESPN · free)</button></div>
     <p class="small-note">Placed bets stay Pending until ESPN verifies a final game and exact stat. Refresh determines wins, losses and pushes. If ESPN cannot verify a market, it stays Pending with a reason. Enter the actual amount returned by your app when a winning or flex slip settles. Records are saved on this browser.</p>
     <div id="betRefreshStatus" class="status" role="status" aria-live="polite">No results checked yet.</div>
+    <section class="muted-box" aria-labelledby="paperTitle" style="margin:16px 0;padding:12px">
+      <h3 id="paperTitle">Paper tracking · one week</h3>
+      <p class="small-note">Hypothetical singles only. Saves the first eligible pregame scan price for each exact selection. No bets, paid scans, or changes to your real Bet Log. Use the same browser throughout the week.</p>
+      <p class="small-note">Suggested scan times (Central): NFL and NBA around lunch; NHL 2–4 p.m. Scans outside these windows can still be captured.</p>
+      <div class="actions"><button type="button" id="paperStart">Start paper week</button><button type="button" id="paperSettle" disabled>Check paper results (ESPN · free)</button><button type="button" id="paperCopy" disabled>Copy weekly summary</button></div>
+      <p id="paperStatus" class="small-note" role="status" aria-live="polite"></p>
+      <div class="overflow"><table class="study-table"><thead><tr><th>Projected cover</th><th>W–L–P</th><th>Pending</th><th>Hit rate</th><th>Simulated net</th></tr></thead><tbody id="paperSummary"></tbody></table></div>
+      <p class="small-note">Flat 1 paper unit per selection. Simulated net is before fees. Pending and pushes don’t count toward hit rate. Multiple picks in one game may be related. A pick is omitted here if it was actually logged in this browser.</p>
+      <details><summary>Paper picks</summary><div class="overflow"><table class="study-table"><thead><tr><th>Selection</th><th>First scan</th><th>Result</th></tr></thead><tbody id="paperRows"></tbody></table></div></details>
+    </section>
     <details class="muted-box"><summary>Log a single you already placed</summary>
       <p class="small-note">Use this if the Board quote became stale or the game disappeared before you could log it. Enter the exact bet from your app. A manual record starts Pending with no saved cover or EV prediction; it does not change the screen or place a wager.</p>
       <div class="grid">
@@ -1036,6 +1046,10 @@ function referenceFairMap(game,market,bookKey='pinnacle'){
     return 'Other player props';
   }
   const SINGLE_LOG_KEY='augi.placedSingles.v080';
+  const PAPER_STORE='augi.paperWeek.v1';
+  let paperReady=false,paperBusy=false,paperMessage='';
+  let paperWeek={start:'',end:'',items:{}};
+  try{const raw=JSON.parse(localStorage.getItem(PAPER_STORE)||'null');if(raw&&/^\d{4}-\d{2}-\d{2}$/.test(raw.start)&&/^\d{4}-\d{2}-\d{2}$/.test(raw.end)&&raw.items&&typeof raw.items==='object'&&!Array.isArray(raw.items))paperWeek=raw;}catch(_){}
   const TRACK_LEAGUES=['NBA','WNBA','NHL','NFL','NCAAF','NCAAB','MLB','ATP','WTA','TENNIS','GOLF','PGA_MEN','PGA_WOMEN','LIV_TOUR','ESPORTS'];
   let placedSingles=[];
   let logSelectedDate=placedPeriod(new Date().toISOString(),'day');
@@ -1258,6 +1272,7 @@ function referenceFairMap(game,market,bookKey='pinnacle'){
     const freshRows=rows!==lastRenderSource&&rows.length>0;
     if(freshRows){const now=Date.now();rows.forEach(r=>{if(!Number.isFinite(r._cachedAt))r._cachedAt=now;});lastRenderSource=rows;lastScannedAt=now;
       const saved=rows.filter(r=>Date.parse(r.start||'')>now).filter(r=>{const sc=screenRow(r);return (sc.kind==='pass'||sc.parlay)&&!loggedPick(r);});
+      if(paperReady)capturePaperScan(rows,now);
       const key=snapshotId(view.source,lastMode);retireOverlappingSnapshots(key,now);
       sourceSnapshots.set(key,{source:view.source,rows:saved,at:now,mode:lastMode});persistBoardCache();}
     const body=$('rows');body.replaceChildren();
@@ -2487,7 +2502,7 @@ updateEVInputs();calculateEV();
     const periodLabel=scope==='all'?'all placed dates':scope==='week'?'week of '+selectedPeriod:scope==='month'?'month '+selectedPeriod:selectedPeriod;
     $('studySummary').textContent=(isLeg?'Parlay legs':'Singles')+' · '+periodLabel+' · '+selected.length+' logged · '+graded+' win/loss results · '+known+' with saved cover predictions. '+(graded<30?'Early sample: keep the 52.5% single threshold while collecting more settled results.':'Compare observed rates with predicted cover before changing rules.');
   }
-  function renderBetLog(){renderSingleLog();renderParlayLog();renderPerformance();renderLogCalendar();renderCoverStudy();}
+  function renderBetLog(){renderSingleLog();renderParlayLog();renderPerformance();renderLogCalendar();renderCoverStudy();if(paperReady)renderPaperWeek();}
   function moveLogMonth(delta){const d=new Date(logVisibleMonth+'-01T12:00:00Z');d.setUTCMonth(d.getUTCMonth()+delta);logVisibleMonth=d.toISOString().slice(0,7);renderLogCalendar();if($('studyScope').value==='month')renderCoverStudy();}
   $('logPrevMonth').addEventListener('click',()=>moveLogMonth(-1));$('logNextMonth').addEventListener('click',()=>moveLogMonth(1));
   $('logMonth').addEventListener('change',()=>{if(/^\d{4}-\d{2}$/.test($('logMonth').value)){logVisibleMonth=$('logMonth').value;renderLogCalendar();if($('studyScope').value==='month')renderCoverStudy();}});
@@ -2601,6 +2616,125 @@ updateEVInputs();calculateEV();
     }finally{button.disabled=false;}
   }
   $('refreshBetResults').addEventListener('click',refreshBetResults);
+  const PAPER_LABELS=['52.5%–<60%','60%–<70%','70%+','All paper picks'];
+  const paperBand=p=>!Number.isFinite(p)||p<.525||p>1?-1:p<.60?0:p<.70?1:2;
+  function paperAddDays(day,n){const d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);}
+  function suggestedPaperWeek(now){
+    const at=new Date(now).toISOString(),day=placedPeriod(at,'day'),monday=placedPeriod(at,'week');
+    const start=day===paperAddDays(monday,6)?paperAddDays(monday,7):monday;
+    return {start,end:paperAddDays(start,6),items:{}};
+  }
+  function pickPaperCandidates(entries,now,week){
+    const at=new Date(now).toISOString(),today=placedPeriod(at,'day'),out=new Map();
+    if(!week.start||today<week.start||today>week.end)return out;
+    for(const r of entries){
+      const start=Date.parse(r.start||''),age=now-r._cachedAt;
+      if(!(start>now)||!Number.isFinite(age)||age<0||age>QUOTE_MAX_AGE||r.quoteState==='unconfirmed'||/novig/i.test([r.book,r.bookKey,r.app].join(' ')))continue;
+      const day=gameDay(r),sport=sourceSport(r),odds=Number(r.price);
+      if(day<week.start||day>week.end||!SCHEDULE_ESPN[sport]||implied(odds)===null)continue;
+      const sc=screenRow(r),cover=sc.math?.fair;
+      if(sc.kind!=='pass'||paperBand(cover)<0)continue;
+      const id=JSON.stringify([sport,day,rowKey(r)]);
+      if(Object.hasOwn(week.items,id))continue;
+      const prior=out.get(id);
+      if(prior&&implied(prior.odds)<=implied(odds))continue;
+      out.set(id,{key:rowKey(r),day,at,quoteAt:r._cachedAt,start:r.start,game:r.game,player:r.player,team:r.team||'',market:r.market,outcome:r.outcome,point:r.point,book:r.book,sport,odds,cover,result:'pending'});
+    }
+    return out;
+  }
+  function savePaper(next){
+    try{localStorage.setItem(PAPER_STORE,JSON.stringify(next));paperWeek=next;return true;}
+    catch(_){paperMessage='Browser storage is unavailable. Paper picks could not be saved.';return false;}
+  }
+  function capturePaperScan(entries,now){
+    const additions=pickPaperCandidates(entries,now,paperWeek);
+    if(!additions.size)return;
+    if(savePaper({...paperWeek,items:{...paperWeek.items,...Object.fromEntries(additions)}}))paperMessage=additions.size+' new paper selection(s) saved from your scan.';
+    renderPaperWeek();
+  }
+  function paperAlreadyPlaced(p){
+    return placedSingles.some(x=>x.key===p.key&&x.day===p.day)||placedParlays.some(s=>s.legs.some(x=>x.key===p.key&&(x.day||gameDay(x))===p.day));
+  }
+  function paperRollup(entries){
+    const groups=PAPER_LABELS.map(label=>({label,won:0,lost:0,push:0,pending:0,net:0}));
+    for(const p of entries){
+      const band=paperBand(p.cover),offer=implied(p.odds);
+      if(band<0||offer===null)continue;
+      const result=['won','lost','push'].includes(p.result)?p.result:'pending';
+      const net=result==='won'?1/offer-1:result==='lost'?-1:0;
+      for(const g of [groups[band],groups[3]]){g[result]++;g.net+=net;}
+    }
+    return groups;
+  }
+  const paperNet=n=>(Math.abs(n)<.005?'':n>0?'+':'−')+Math.abs(n).toFixed(2)+'u';
+  const paperRate=g=>g.won+g.lost?(100*g.won/(g.won+g.lost)).toFixed(1)+'%':'—';
+  const paperRecord=g=>[g.won,g.lost,g.push].join('–');
+  function renderPaperWeek(){
+    const now=Date.now(),candidate=suggestedPaperWeek(now),today=placedPeriod(new Date(now).toISOString(),'day');
+    const picks=Object.values(paperWeek.items).filter(p=>!paperAlreadyPlaced(p));
+    const groups=paperRollup(picks),body=$('paperSummary'),list=$('paperRows');
+    const hasWeek=!!paperWeek.start,expired=hasWeek&&today>paperWeek.end;
+    $('paperStart').hidden=hasWeek&&!expired;
+    $('paperStart').disabled=paperBusy;
+    $('paperStart').textContent=(expired?'Start a new week · ': 'Start · ')+candidate.start+' to '+candidate.end;
+    $('paperSettle').disabled=paperBusy||!picks.some(p=>p.result==='pending');
+    $('paperCopy').disabled=!picks.length;
+    const limit=hasWeek?'Paper week: '+paperWeek.start+' to '+paperWeek.end+' Central. '+(today<paperWeek.start?'Capture starts Monday. ':expired?'Capture closed. Pending results can still be checked. ':'Your normal scans can add paper picks. '):'Not started. Choose Start, then use your normal scans.';
+    $('paperStatus').textContent=limit+(paperMessage?' '+paperMessage:'');
+    body.replaceChildren(); list.replaceChildren();
+    for(const g of groups){
+      const tr=document.createElement('tr');
+      for(const v of [g.label,paperRecord(g),g.pending,paperRate(g),g.won+g.lost+g.push?paperNet(g.net):'—'])putCell(tr,String(v));
+      body.append(tr);
+    }
+    for(const p of picks.slice().sort((a,b)=>b.at.localeCompare(a.at))){
+      const tr=document.createElement('tr');
+      for(const v of [[p.sport,p.game,p.player==='—'?'':p.player,p.market,p.outcome,p.point].filter(x=>x!==''&&x!=null).join(' · '),[p.cover.toLocaleString('en-US',{style:'percent',minimumFractionDigits:1,maximumFractionDigits:2}),p.odds>0?'+'+p.odds:p.odds,p.book,new Date(p.at).toLocaleString('en-US',{timeZone:'America/Chicago',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})+' CT'].join(' · '),(p.result||'pending')+(p.resultNote?' · '+p.resultNote:'')])putCell(tr,String(v));
+      list.append(tr);
+    }
+  }
+  async function paperCheckResults(){
+    if(paperBusy)return;
+    paperBusy=true;paperMessage='Checking free ESPN final scores and exact stats…';renderPaperWeek();
+    const scoreboards=new Map(),summaries=new Map(),items={...paperWeek.items};let settled=0,unverified=0;
+    const cached=(cache,key,url)=>{if(!cache.has(key))cache.set(key,fetch(url,{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('ESPN '+r.status);return r.json();}));return cache.get(key);};
+    try{
+      for(const [id,p] of Object.entries(items)){
+        if(p.result!=='pending'||paperAlreadyPlaced(p)||Date.parse(p.start)>Date.now())continue;
+        const path=SCHEDULE_ESPN[p.sport];if(!path){unverified++;continue;}
+        try{
+          const data=await cached(scoreboards,p.sport+':'+p.day,LIVE_ESPN+path+'/scoreboard?dates='+p.day.replace(/-/g,'')+'&limit=300');
+          if(!Array.isArray(data.events))throw Error('Scoreboard missing events');
+          const game=scheduleRowMatch(p,data.events.map(scheduleGame).filter(Boolean)),event=game?data.events.find(e=>String(e.id)===String(game.id)):null;
+          if(!event){unverified++;continue;}
+          if(event.status?.type?.completed!==true&&event.status?.type?.name!=='STATUS_FINAL')continue;
+          const player=p.player&&p.player!=='—';
+          const summary=player?await cached(summaries,p.sport+':'+game.id,LIVE_ESPN+path+'/summary?event='+encodeURIComponent(game.id)):null;
+          const grade=gradeFinalPick(p,event,summary);if(!grade){unverified++;continue;}
+          items[id]={...p,...grade};settled++;
+        }catch(_){unverified++;}
+      }
+      const pending=Object.values(items).filter(p=>p.result==='pending'&&!paperAlreadyPlaced(p)).length;
+      if(savePaper({...paperWeek,items:{...paperWeek.items,...items}}))paperMessage=settled+' newly settled · '+pending+' pending'+(unverified?' ('+unverified+' could not be verified)':'')+'.';
+    }finally{paperBusy=false;renderPaperWeek();}
+  }
+  $('paperStart').addEventListener('click',()=>{
+    if(paperBusy)return;
+    const next=suggestedPaperWeek(Date.now());
+    if(paperWeek.start&&Object.keys(paperWeek.items).length&&!confirm('Replace the previous paper week on this browser? Copy its summary first if you want to keep it.'))return;
+    if(savePaper(next))paperMessage='Paper tracking enabled on this browser.';
+    renderPaperWeek();
+  });
+  $('paperSettle').addEventListener('click',paperCheckResults);
+  $('paperCopy').addEventListener('click',async()=>{
+    const groups=paperRollup(Object.values(paperWeek.items).filter(p=>!paperAlreadyPlaced(p)));
+    const summary=['Odds Board paper week '+paperWeek.start+' to '+paperWeek.end+' (Central)',...groups.map(g=>g.label+': '+paperRecord(g)+' W–L–P, '+g.pending+' pending, '+paperRate(g)+' hit, '+paperNet(g.net)+' simulated before fees')].join('\n');
+    try{await navigator.clipboard.writeText(summary);paperMessage='Weekly summary copied.';}
+    catch(_){paperMessage='Could not copy here. A screenshot of the table works too.';}
+    renderPaperWeek();
+  });
+  paperReady=true;renderPaperWeek();
+
   $('placeSlip').addEventListener('click',()=>{
     const stake=Number($('slipStake').value),multiplier=Number($('slipMultiplier').value),type=$('slipType').value,platform=$('slipApp').value;
     if(slipLegs.length<2||!Number.isFinite(stake)||stake<=0||!Number.isFinite(multiplier)||multiplier<=0){$('placeSlipMessage').textContent='Use at least two legs and enter the actual stake and all-hit multiplier from the app.';return;}
