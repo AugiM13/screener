@@ -1,0 +1,259 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://site.api.espn.com; base-uri 'none'; form-action 'none'">
+<title>Odds Board · Paper Lab</title>
+<style>
+:root{color-scheme:dark;font:15px system-ui;background:#101914;color:#e8f6ed}*{box-sizing:border-box}
+main{max-width:1050px;margin:auto;padding:clamp(15px,4vw,40px)}
+header{padding:23px 0}h1{font-size:clamp(28px,7vw,48px);margin:8px 0}h2{font-size:20px}
+p{line-height:1.5}.tag{letter-spacing:.12em;font-weight:700;color:#a0efbb} .muted,small{color:#b8cfc0}
+section{background:#16281e;border:1px solid #385545;border-radius:14px;margin-bottom:16px;padding:16px}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}button,input{font:inherit;max-width:100%}
+button{border:1px solid #4c8461;border-radius:8px;background:#214733;color:#f0fff5;padding:9px 12px;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible{outline:3px solid #a0efbb}
+.scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:9px;border-bottom:1px solid #385545;text-align:left}
+td{vertical-align:top}.legs{min-width:200px} summary{cursor:pointer;padding:5px 0}.slot{display:block}.label{color:#a0efbb;font-size:.85rem} .date{display:inline-block;margin:6px 0}
+</style>
+<main>
+<header><span class="tag">SIMULATION ONLY</span><h1>Odds Board · Paper Lab</h1><p class="muted">A separate, no-login board. Passing picks are logged as one-unit paper singles. Each scan can also produce one simulated 3-leg parlay.</p></header>
+<section><h2>Scans and results</h2><p class="muted">Run your normal search on the Odds Board. The hosted paper board reads that scan in the same browser. To share it across browsers, use <b>Bet Log → Paper tracking → Export paper scans</b> on the Odds Board, then import the JSON here. No passwords or real bet logs are included.</p>
+<div class="actions"><button id="sync">Read local scans</button><label>Import scan file <input id="importFile" type="file" accept=".json,application/json"></label><button id="settle">Check results (ESPN)</button><button id="copy">Copy summary</button></div>
+<label class="date">From (Central) <input id="from" type="date"></label> <label class="date">Through (Central) <input id="through" type="date"></label>
+<p id="status" role="status" aria-live="polite">Waiting for scans.</p></section>
+<section><h2>Results</h2><div class="scroll"><table><thead><tr><th>Group</th><th>W–L–P</th><th>Pending</th><th>Hit rate</th><th>Simulated net</th></tr></thead><tbody id="summary"></tbody></table></div>
+<p class="muted">Parlays use the three highest-cover passing selections available at one book from different games. Prices are multiplied for simulation, not quoted by a book. A push removes that leg; a loss loses the ticket.</p></section>
+<section><details open><summary>3-leg paper parlays</summary><div class="scroll"><table><thead><tr><th>Scan (CT)</th><th>Legs</th><th>Projected decimal payout</th><th>Result</th></tr></thead><tbody id="parlays"></tbody></table></div></details></section>
+<section><details><summary>Paper singles</summary><div class="scroll"><table><thead><tr><th>First scan (CT)</th><th>Selection</th><th>Cover</th><th>Odds / Book</th><th>Result</th></tr></thead><tbody id="singles"></tbody></table></div></details></section>
+</main><script>'use strict';
+  const SCHEDULE_ESPN={NBA:'basketball/nba',WNBA:'basketball/wnba',NFL:'football/nfl',NCAAF:'football/college-football',NCAAB:'basketball/mens-college-basketball',MLB:'baseball/mlb',NHL:'hockey/nhl'};
+  const SCHEDULE_ABBR={PHO:'PHX',GS:'GSW',SA:'SAS',NY:'NYK',NO:'NOP',BRK:'BKN',UTAH:'UTA',WSH:'WAS',JAC:'JAX'};
+  const scheduleCache=new Map();
+  function teamNorm(x){return String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^A-Z0-9]/g,'');}
+  function teamMatch(t,code){
+    const labels=[t?.abbreviation,t?.shortDisplayName,t?.displayName,t?.name,t?.location,t?.nickname].filter(Boolean);
+    const wanted=SCHEDULE_ABBR[String(code||'').toUpperCase()]||String(code||'').toUpperCase();
+    const a=teamNorm(wanted);return !!a&&labels.some(v=>teamNorm(v)===a||teamNorm(SCHEDULE_ABBR[String(v).toUpperCase()]||v)===a);
+  }
+
+  function scheduleGame(e){
+    const competitors=e?.competitions?.[0]?.competitors||[];
+    const away=competitors.find(x=>x.homeAway==='away')?.team;
+    const home=competitors.find(x=>x.homeAway==='home')?.team;
+    const start=Date.parse(e?.date||'');if(!away||!home||!Number.isFinite(start))return null;
+    return {id:e.id,away,home,start};
+  }
+
+  function scheduleRowMatch(r,games){
+    const explicit=String(r.game||'').match(/^(.+?)\s*@\s*(.+)$/);
+    let candidates=[];
+    if(explicit&&!/pending|bp #/i.test(r.game||''))candidates=games.filter(g=>(teamMatch(g.away,explicit[1])&&teamMatch(g.home,explicit[2]))||(teamMatch(g.away,explicit[2])&&teamMatch(g.home,explicit[1])));
+    else if(r.team){
+      const now=Date.now();
+      candidates=games.filter(g=>(teamMatch(g.away,r.team)||teamMatch(g.home,r.team))&&g.start>now-2*3600000&&g.start<now+42*3600000);
+    }
+    if(r.start&&Number.isFinite(Date.parse(r.start))){const t=Date.parse(r.start);candidates=candidates.filter(g=>Math.abs(g.start-t)<6*3600000);}
+    const distinct=new Map(candidates.map(g=>[String(g.id),g]));return distinct.size===1?[...distinct.values()][0]:null;
+  }
+
+  function statNumber(value,allowPair=false){const text=String(value??'').trim(),match=text.match(allowPair?/^(\d+)(?:-\d+)?$/:/^-?\d+(?:\.\d+)?$/);return match?Number(allowPair?match[1]:text):null;}
+  function playerStat(summary,entry){
+    const sport=entry.sport,market=String(entry.market||'').toLowerCase().replace(/[_-]/g,' '),groups=summary?.boxscore?.players;
+    if(!Array.isArray(groups)||!entry.player||entry.player==='—')return null;
+    let specs;
+    if(/points?.*rebounds?.*assists?|\bpra\b/.test(market))specs=[['PTS'],['REB'],['AST']];
+    else if(/points?.*rebounds?|\bpr\b/.test(market))specs=[['PTS'],['REB']];
+    else if(/points?.*assists?|\bpa\b/.test(market))specs=[['PTS'],['AST']];
+    else if(/rebounds?.*assists?|\bra\b/.test(market))specs=[['REB'],['AST']];
+    else if(/three|3.?pointer|3pt|3.pm/.test(market))specs=[['3PM','3PT']];
+    else if(/rebound/.test(market))specs=[['REB']];
+    else if(/assist/.test(market))specs=[sport==='NHL'?['A','AST']:['AST']];
+    else if(/block/.test(market))specs=[sport==='NHL'?['BLK','BS']:['BLK']];
+    else if(/steal/.test(market))specs=[['STL']];
+    // ESPN's NHL skater box score uses S for shots on goal. SOG is a separate
+    // shootout-goals column and is 0 even when the player took several shots.
+    else if(/shot/.test(market))specs=[sport==='NHL'?['S','SHOTS']:[]];
+    else if(/saves?/.test(market))specs=[['SV','SAVES']];
+    else if(/goals?/.test(market))specs=[['G','GOALS']];
+    else if(/points?|\bpts\b/.test(market))specs=[['PTS']];
+    else if(/receptions?/.test(market))specs=[['REC']];
+    else if(/receiving yards?/.test(market))specs=[['YDS']];
+    else if(/strikeouts?/.test(market))specs=[['SO','K']];
+    else return null;
+    if(specs.some(s=>!s.length))return null;
+    const target=teamNorm(entry.player),candidates=[];
+    for(const group of groups){
+      if(entry.team&&!teamMatch(group.team||{},entry.team))continue;
+      for(const block of group.statistics||[]){const labels=(block.labels||[]).map(x=>String(x).toUpperCase());
+        for(const row of block.athletes||[]){const athlete=row.athlete||row,name=athlete.displayName||athlete.fullName||athlete.name||row.displayName;
+          if(teamNorm(name)!==target||!Array.isArray(row.stats))continue;
+          let total=0,valid=true;
+          for(const names of specs){const index=labels.findIndex(x=>names.includes(x));const num=index<0?null:statNumber(row.stats[index],names.includes('3PT'));
+            if(num===null){valid=false;break;}total+=num;}
+          if(valid)candidates.push(total);
+        }
+      }
+    }
+    return candidates.length===1?candidates[0]:null;
+  }
+  function gradeFinalPick(entry,event,summary){
+    const market=String(entry.market||'').toLowerCase(),outcome=String(entry.outcome||'').toLowerCase(),line=Number(entry.point),isPlayer=entry.player&&entry.player!=='—';let actual=null;
+    if(isPlayer)actual=playerStat(summary,entry);
+    else{
+      const competitors=event.competitions?.[0]?.competitors||[],home=competitors.find(x=>x.homeAway==='home'),away=competitors.find(x=>x.homeAway==='away');
+      const homeScore=Number(home?.score),awayScore=Number(away?.score);
+      if(!home||!away||!Number.isFinite(homeScore)||!Number.isFinite(awayScore))return null;
+      if(/moneyline|match winner|game winner/.test(market)){
+        const selected=teamMatch(home.team,entry.outcome)?home:teamMatch(away.team,entry.outcome)?away:null;
+        if(!selected)return null;
+        const diff=homeScore-awayScore;return {result:diff===0?'push':(selected===home?diff>0:diff<0)?'won':'lost',actual:selected.score,resultNote:'Final '+awayScore+'–'+homeScore};
+      }
+      if(/total/.test(market))actual=homeScore+awayScore;
+      else if(/spread/.test(market)){
+        const selected=teamMatch(home.team,entry.outcome)?home:teamMatch(away.team,entry.outcome)?away:null;
+        if(!selected||!Number.isFinite(line))return null;
+        actual=Number(selected.score)-Number(selected===home?away.score:home.score)+line;
+        return {result:actual>0?'won':actual<0?'lost':'push',actual,resultNote:'Final adjusted margin '+actual};
+      }else return null;
+    }
+    if(actual===null||!Number.isFinite(line)||!['over','under'].includes(outcome))return null;
+    const diff=actual-line;
+    return {result:Math.abs(diff)<1e-9?'push':(outcome==='over'?diff>0:diff<0)?'won':'lost',actual,resultNote:'Final stat '+actual+' vs line '+line};
+  }
+
+const LIVE_ESPN='https://site.api.espn.com/apis/site/v2/sports/';
+const STORE='augi.paperLab.v1',FEED='augi.paperFeed.v1',MAX_AGE=20*60*1000;
+const $=id=>document.getElementById(id);
+const datefmt=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'});
+const chicago=n=>{const p=Object.fromEntries(datefmt.formatToParts(n).map(x=>[x.type,x.value]));return p.year+'-'+p.month+'-'+p.day;};
+const dayValid=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s);
+const ts=s=>new Date(s).toLocaleString('en-US',{timeZone:'America/Chicago',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+const dec=o=>o>=100?1+o/100:1+100/(-o);
+const plain=x=>typeof x==='string'&&x.length<=180;
+const norm=x=>String(x??'').trim().toLowerCase();
+const matchup=p=>[p.sport,p.day,p.game.split(/\s*@\s*/).map(norm).sort().join('@')].join('|');
+const key=p=>JSON.stringify([matchup(p),norm(p.player),norm(p.market),norm(p.outcome),p.point]);
+const legKey=p=>JSON.stringify([key(p),norm(p.book),p.odds]);
+function clean(p,at){
+  if(!p||!Object.hasOwn(SCHEDULE_ESPN,p.sport)||!['game','market','outcome','book'].every(k=>plain(p[k])&&p[k].trim())||!/^.+\s@\s.+$/.test(p.game))return null;
+  if(!dayValid(p.day)||!Number.isFinite(Date.parse(p.start))||Date.parse(p.start)<=at||p.day!==chicago(Date.parse(p.start)))return null;
+  if(!Number.isFinite(p.quoteAt)||at-p.quoteAt<0||at-p.quoteAt>MAX_AGE||!Number.isFinite(p.odds)||Math.abs(p.odds)<100||Math.abs(p.odds)>100000||/novig/i.test(p.book)||!Number.isFinite(p.cover)||p.cover<.525||p.cover>1)return null;
+  const {sport,day,quoteAt,start,game,market,outcome,book,odds,cover}=p;
+  return {sport,day,quoteAt,start,game,market,outcome,book,odds,cover,player:plain(p.player)?p.player:'—',team:plain(p.team)?p.team:'',point:p.point!==null&&p.point!==undefined&&p.point!==''&&Number.isFinite(+p.point)?+p.point:null,result:'pending',at:new Date(at).toISOString()};
+}
+function chooseParlay(picks){
+  const groups=new Map();
+  for(const p of picks){
+    const book=norm(p.book);if(!groups.has(book))groups.set(book,new Map());
+    const games=groups.get(book),g=matchup(p),prior=games.get(g);
+    if(!prior||p.cover>prior.cover||p.cover===prior.cover&&dec(p.odds)>dec(prior.odds))games.set(g,p);
+  }
+  return [...groups.values()].map(g=>[...g.values()].sort((a,b)=>b.cover-a.cover||dec(b.odds)-dec(a.odds)||key(a).localeCompare(key(b))).slice(0,3)).filter(legs=>legs.length===3)
+    .sort((a,b)=>b.reduce((n,p)=>n+p.cover,0)-a.reduce((n,p)=>n+p.cover,0)||a[0].book.localeCompare(b[0].book))[0]||null;
+}
+function parlayGrade(legs){
+  if(legs.some(p=>p.result==='lost'))return {result:'lost',net:-1};
+  if(legs.some(p=>p.result==='pending'))return {result:'pending',net:0};
+  const wins=legs.filter(p=>p.result==='won');
+  return wins.length?{result:'won',net:wins.reduce((n,p)=>n*dec(p.odds),1)-1}:{result:'push',net:0};
+}
+function ingestInto(db,scans,now=Date.now()){
+  let singles=0,parlays=0;
+  for(const scan of scans.slice(-128).filter(x=>x&&Array.isArray(x.picks)).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at))){
+    const at=Date.parse(scan.at);if(!Number.isFinite(at)||at>now||at<now-180*86400000)continue;
+    const picks=scan.picks.slice(0,1500).map(p=>clean(p,at)).filter(Boolean),best=new Map();
+    for(const p of picks){const k=key(p);if(!best.has(k)||dec(p.odds)>dec(best.get(k).odds))best.set(k,p);}
+    for(const [k,p] of best)if(!Object.hasOwn(db.singles,k)||Date.parse(db.singles[k].at)>at){
+      db.singles[k]={...p,result:db.singles[k]?.result||'pending'};singles++;
+    }
+    const legs=chooseParlay(picks);if(!legs)continue;
+    const id=JSON.stringify(legs.map(key).sort());
+    if(!Object.hasOwn(db.parlays,id)||Date.parse(db.parlays[id].at)>at){
+      db.parlays[id]={at:new Date(at).toISOString(),legs};parlays++;
+    }
+  }
+  return {singles,parlays};
+}
+let data={singles:{},parlays:{}},busy=false;
+try{const parsed=JSON.parse(localStorage.getItem(STORE)||'null');if(parsed?.singles&&parsed?.parlays)data=parsed;}catch(_){}
+function notice(s){$('status').textContent=s;}
+function save(){try{localStorage.setItem(STORE,JSON.stringify(data));return true;}catch(_){return false;}}
+function ingest(scans,manual=false){
+  const n=ingestInto(data,scans);
+  if(n.singles||n.parlays||manual)notice((n.singles||n.parlays?n.singles+' paper single(s) and '+n.parlays+' 3-leg parlay(s) saved.':scans.length?'No new qualifying picks.':'No local scan packet. Run a normal Odds Board search or import a scan file.')+(save()?'':' Browser storage is unavailable.'));
+  render();
+}
+function sync(manual=false){try{const list=JSON.parse(localStorage.getItem(FEED)||'[]');ingest(Array.isArray(list)?list:[],manual);}catch(_){if(manual)notice('Could not read local scans. Use a scan file.');}}
+function inRange(at){const d=chicago(Date.parse(at));return (!$('from').value||d>=$('from').value)&&(!$('through').value||d<=$('through').value);}
+function pickText(p){return [p.sport,p.game,p.player==='—'?'':p.player,p.market,p.outcome,p.point].filter(x=>x!==''&&x!=null).join(' · ');}
+const quote=p=>(p.odds>=100?'+':'')+p.odds+' · '+p.book;
+const cov=p=>(p.cover*100).toFixed(1)+'%';
+function rollup(){
+  const labels=['52.5%–<60%','60%–<70%','70%+','All singles','3-leg parlays'];
+  const groups=labels.map(name=>({name,won:0,lost:0,push:0,pending:0,net:0}));
+  function add(g,result,net){g[result]++;g.net+=net;}
+  for(const p of Object.values(data.singles).filter(p=>inRange(p.at))){
+    const n=p.result==='won'?dec(p.odds)-1:p.result==='lost'?-1:0;
+    add(groups[p.cover<.60?0:p.cover<.70?1:2],p.result,n);add(groups[3],p.result,n);
+  }
+  for(const ticket of Object.values(data.parlays).filter(p=>inRange(p.at))){
+    const r=parlayGrade(ticket.legs.map(p=>({...p,result:data.singles[key(p)]?.result||'pending'})));
+    add(groups[4],r.result,r.net);
+  }
+  return groups.map(g=>[g.name,[g.won,g.lost,g.push].join('–'),g.pending,g.won+g.lost?(100*g.won/(g.won+g.lost)).toFixed(1)+'%':'—',(g.net>0?'+':'')+g.net.toFixed(2)+'u']);
+}
+function row(t,values){
+  const tr=document.createElement('tr');
+  for(const value of values){const td=document.createElement('td');if(Array.isArray(value)){
+    td.className='legs';value.forEach(v=>{const x=document.createElement('span');x.className='slot';x.textContent=v;td.append(x);});
+  }else td.textContent=value;tr.append(td);}$(t).append(tr);
+}
+function render(){
+  for(const id of ['summary','singles','parlays'])$(id).replaceChildren();
+  rollup().forEach(x=>row('summary',x));
+  for(const p of Object.values(data.singles).filter(p=>inRange(p.at)).sort((a,b)=>b.at.localeCompare(a.at)))row('singles',[ts(p.at),pickText(p),cov(p),quote(p),p.result]);
+  for(const p of Object.values(data.parlays).filter(p=>inRange(p.at)).sort((a,b)=>b.at.localeCompare(a.at))){
+    const legs=p.legs.map(q=>({...q,result:data.singles[key(q)]?.result||'pending'}));
+    row('parlays',[ts(p.at),legs.map(x=>pickText(x)+' ('+cov(x)+', '+quote(x)+') · '+x.result),legs.reduce((n,x)=>n*dec(x.odds),1).toFixed(2)+'×',parlayGrade(legs).result]);
+  }
+  $('settle').disabled=busy||!Object.values(data.singles).some(p=>p.result==='pending'&&Date.parse(p.start)<=Date.now());
+}
+async function settle(){
+  if(busy)return;busy=true;render();notice('Checking final scores and exact stats…');
+  const cache=new Map();let checked=0,graded=0;
+  function get(url){
+    if(!cache.has(url))cache.set(url,fetch(url,{credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(12000)}).then(r=>{if(!r.ok)throw Error('ESPN '+r.status);return r.json();}));
+    return cache.get(url);
+  }
+  try{
+    for(const [k,p] of Object.entries(data.singles)){
+      if(p.result!=='pending'||Date.parse(p.start)>Date.now())continue;
+      checked++;
+      try{
+        const api=LIVE_ESPN+SCHEDULE_ESPN[p.sport],sc=await get(api+'/scoreboard?dates='+p.day.replace(/-/g,'')+'&limit=300');
+        const game=scheduleRowMatch(p,(sc.events||[]).map(scheduleGame).filter(Boolean)),event=game?sc.events.find(e=>String(e.id)===String(game.id)):null;
+        if(!event||event.status?.type?.name!=='STATUS_FINAL')continue;
+        const isPlayer=p.player&&p.player!=='—';
+        if(p.point===null&&(isPlayer||/spread|total/i.test(p.market)))continue;
+        if(/period|quarter|first half|second half|\b[1-4][pq]\b/i.test(p.market))continue;
+        const summary=isPlayer?await get(api+'/summary?event='+encodeURIComponent(game.id)):null,g=gradeFinalPick(p,event,summary);
+        if(g){data.singles[k]={...data.singles[k],...g};graded++;}
+      }catch(_){}
+    }
+    notice(graded+' of '+checked+' paper results verified. Unverified picks stay pending.'+(save()?'':' Could not save locally.'));
+  }finally{busy=false;render();}
+}
+$('sync').addEventListener('click',()=>sync(true));
+$('importFile').addEventListener('change',async e=>{
+  try{const f=e.target.files[0];if(!f)return;if(f.size>15e6)throw Error();const j=JSON.parse(await f.text());if(j.v!==1||!Array.isArray(j.scans))throw Error();ingest(j.scans,true);}
+  catch(_){notice('Not a valid paper-scan JSON file.');}finally{e.target.value='';}
+});
+$('settle').addEventListener('click',settle);
+for(const id of ['from','through'])$(id).addEventListener('change',render);
+$('copy').addEventListener('click',async()=>{
+  const summary=['Paper Lab · '+($('from').value||'All dates')+' to '+($('through').value||'latest')+' (Central)',...rollup().map(r=>r[0]+': '+r[1]+' W–L–P, '+r[2]+' pending, '+r[3]+' hit, '+r[4]+' simulated net')].join('\n');
+  try{await navigator.clipboard.writeText(summary);notice('Summary copied.');}catch(_){notice('Clipboard unavailable. A screenshot of Results works too.');}
+});
+window.addEventListener('storage',e=>{if(e.key===FEED)sync();});
+window.addEventListener('focus',()=>sync());
+sync();
+
+</script></html>
