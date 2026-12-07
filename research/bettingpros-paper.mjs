@@ -11,7 +11,7 @@
  * count; same-game rows aren't independent. Keep parlays separate. Use a later untouched
  * sample before testing on a different provider; do not tune on and validate against one sample.
  */
-export const policy=Object.freeze({minCover:.525, minNetEV:.015, minStars:3, maxQuoteAgeMs:1200000});
+export const policy=Object.freeze({minCover:.525, minNetEV:.015, minStars:3, maxQuoteAgeMs:1200000,minOdds:-300,maxOdds:500,grossMax:.40,luckyMin:.45,sweetMin:.02,sweetMax:.10,sweetOddsMin:-150,sweetOddsMax:150,outlierEV:.15,outlierGap:.08});
 export function implied(odds){
   if(!Number.isFinite(odds)||Math.abs(odds)<100)return null;
   return odds<0?-odds/(100-odds):100/(100+odds);
@@ -33,19 +33,31 @@ function observation(offer,model,scannedAt){
   if(![scan,quote,start,asOf].every(Number.isFinite)||quote>scan||asOf>scan||scan-quote>policy.maxQuoteAgeMs||start<=scan)return {status:'unverified',reason:'No verified fresh pregame quote or model snapshot'};
   const decimal=1/q;
   const netEV=(p*decimal-1-fee)/(1+fee);
-  const band=p<.525?'Below 52.5%':p<.60?'52.5–<60%':p<.70?'60–<70%':'70%+';
-  const status=p>=policy.minCover&&netEV+1e-12>=policy.minNetEV&&model.stars>=policy.minStars?'pass':'skip';
-  return {status,key,book:offer.book,game:offer.event,scan:scannedAt,cover:p,band,decimal,fee,netEV,breakEven:(1+fee)/decimal,stars:model.stars};
+  const baseMarket=offer.marketProb;
+  const market=Number.isFinite(baseMarket)&&baseMarket>0&&baseMarket<1?baseMarket:null;
+  const gross=p*decimal-1, marketEV=market===null?null:(market*decimal-1-fee)/(1+fee);
+  const outlier=netEV>policy.outlierEV||(market!==null&&p-market>policy.outlierGap);
+  const band=p<.525?'45–<52.5%':p<.60?'52.5–<60%':p<.70?'60–<70%':'70%+';
+  const qualifies=offer.odds>=policy.minOdds&&offer.odds<=policy.maxOdds&&gross<=policy.grossMax&&
+    netEV+1e-12>=policy.minNetEV&&model.stars>=policy.minStars&&!(outlier&&marketEV!==null&&marketEV<=0);
+  const baseline=qualifies&&p>=policy.minCover;
+  const lucky=qualifies&&p>=policy.luckyMin&&p<policy.minCover;
+  const sweet=(baseline||lucky)&&!outlier&&netEV+1e-12>=policy.sweetMin&&netEV<=policy.sweetMax+1e-12&&
+    offer.odds>=policy.sweetOddsMin&&offer.odds<=policy.sweetOddsMax&&(marketEV===null||marketEV>0);
+  const filters={baseline,sweetOnly:baseline&&sweet,luckyOn:baseline||lucky,both:sweet};
+  return {status:baseline?'pass':'skip',key,book:offer.book,game:offer.event,scan:scannedAt,cover:p,band,decimal,fee,netEV,breakEven:(1+fee)/decimal,stars:model.stars,filters,lane:lucky?'Feeling Lucky':baseline?'Regular':null};
 }
 export {observation as screen};
-export function summarize(records){
+// Visibility (PASS-only, already in Bet Log, sorting, show units) does not alter inclusion.
+export function summarize(records,variant='baseline'){
+  if(!['baseline','sweetOnly','luckyOn','both'].includes(variant))throw RangeError('Unknown paper filter variant');
   const first=new Map();
   for(const r of [...records].sort((a,b)=>Date.parse(a.scan)-Date.parse(b.scan))){
-    if(r.status!=='pass'||!r.key)continue;
+    if(!r.filters?.[variant]||!r.key)continue;
     const prior=first.get(r.key);
     if(!prior||(Date.parse(r.scan)===Date.parse(prior.scan)&&r.netEV>prior.netEV))first.set(r.key,r);
   }
-  const labels=['52.5–<60%','60–<70%','70%+','All passes'];
+  const labels=[...(['luckyOn','both'].includes(variant)?['45–<52.5%']:[]),'52.5–<60%','60–<70%','70%+','All passes'];
   const groups=labels.map(band=>({band,win:0,loss:0,push:0,pending:0,netUnits:0,settledOutlay:0,games:new Set()}));
   for(const r of first.values()){
     const result=['win','loss','push'].includes(r.result)?r.result:'pending';
