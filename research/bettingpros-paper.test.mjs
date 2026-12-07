@@ -22,3 +22,17 @@ const s=summarize([{...a,result:'win'},{...a,scan:'2026-12-07T01:01:00Z',result:
 assert.deepEqual(s.map(x=>[x.win,x.loss,x.push,x.pending]),[[1,0,0,0],[0,0,1,0],[0,0,0,1],[1,0,1,1]]);
 close(s[3].netUnits,100/114-.01);assert.equal(s[3].games,1);
 console.log('Passed: odds math, strict exact selection, source, timing, stars, banding, dedupe and realized ROI.');
+const liveStyle={...offer,odds:110,marketProb:.49};
+const lucky=screen(liveStyle,{...model,prob:.50},at);
+assert.deepEqual(lucky.filters,{baseline:false,sweetOnly:false,luckyOn:true,both:true});
+const threshold=screen({...offer,odds:100},{...model,prob:.51},at);
+assert.equal(threshold.filters.luckyOn,true);
+assert.equal(threshold.filters.both,true); // exactly 2%
+const noSweet=screen({...offer,odds:130},{...model,prob:.51},at);
+assert.equal(noSweet.filters.luckyOn,true);
+assert.equal(noSweet.filters.both,false); // above Sweet Spot return ceiling
+assert.equal(screen({...liveStyle,marketProb:.47},{...model,prob:.50},at).filters.both,false);
+assert.equal(screen({...offer,odds:220},{...model,prob:.44},at).filters.luckyOn,false);
+assert.equal(summarize([{...lucky,result:'win'}],'baseline').at(-1).win,0);
+assert.equal(summarize([{...lucky,result:'win'}],'both')[0].win,1);
+console.log('Passed: baseline vs Sweet Spot, Feeling Lucky and both; no display toggles change the study.');
