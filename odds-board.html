@@ -547,7 +547,7 @@
     <p class="small-note">Placed bets stay Pending until ESPN verifies a final game and exact stat. Refresh determines wins, losses and pushes. If ESPN cannot verify a market, it stays Pending with a reason. Enter the actual amount returned by your app when a winning or flex slip settles. Records are saved on this browser.</p>
     <div id="betRefreshStatus" class="status" role="status" aria-live="polite">No results checked yet.</div>
     <section class="muted-box" aria-labelledby="paperTitle" style="margin:16px 0;padding:12px">
-      <h3 id="paperTitle">Paper tracking · one week</h3>
+      <h3 id="paperTitle">Paper tracking</h3>
       <p class="small-note">Hypothetical singles only. Saves the first eligible pregame scan price for each exact selection. No bets, paid scans, or changes to your real Bet Log. Use the same browser throughout the week.</p>
       <p class="small-note">Suggested scan times (Central): NFL and NBA around lunch; NHL 2–4 p.m. Scans outside these windows can still be captured.</p>
       <div class="actions"><button type="button" id="paperStart">Start paper week</button><button type="button" id="paperSettle" disabled>Check paper results (ESPN · free)</button><button type="button" id="paperCopy" disabled>Copy weekly summary</button></div>
@@ -2621,8 +2621,11 @@ updateEVInputs();calculateEV();
   function paperAddDays(day,n){const d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);}
   function suggestedPaperWeek(now){
     const at=new Date(now).toISOString(),day=placedPeriod(at,'day'),monday=placedPeriod(at,'week');
-    const start=day===paperAddDays(monday,6)?paperAddDays(monday,7):monday;
-    return {start,end:paperAddDays(start,6),items:{}};
+    const isSunday=day===paperAddDays(monday,6);
+    return {start:isSunday?day:monday,end:paperAddDays(isSunday?day:monday,isSunday?7:6),items:{}};
+  }
+  function canIncludePaperSunday(today,week){
+    return !!week.start&&today===paperAddDays(week.start,-1)&&new Date(today+'T12:00:00Z').getUTCDay()===0;
   }
   function pickPaperCandidates(entries,now,week){
     const at=new Date(now).toISOString(),today=placedPeriod(at,'day'),out=new Map();
@@ -2674,12 +2677,13 @@ updateEVInputs();calculateEV();
     const picks=Object.values(paperWeek.items).filter(p=>!paperAlreadyPlaced(p));
     const groups=paperRollup(picks),body=$('paperSummary'),list=$('paperRows');
     const hasWeek=!!paperWeek.start,expired=hasWeek&&today>paperWeek.end;
-    $('paperStart').hidden=hasWeek&&!expired;
+    const extend=canIncludePaperSunday(today,paperWeek);
+    $('paperStart').hidden=hasWeek&&!expired&&!extend;
     $('paperStart').disabled=paperBusy;
-    $('paperStart').textContent=(expired?'Start a new week · ': 'Start · ')+candidate.start+' to '+candidate.end;
+    $('paperStart').textContent=extend?'Include today · '+today:(expired?'Start a new week · ': 'Start · ')+candidate.start+' to '+candidate.end;
     $('paperSettle').disabled=paperBusy||!picks.some(p=>p.result==='pending');
     $('paperCopy').disabled=!picks.length;
-    const limit=hasWeek?'Paper week: '+paperWeek.start+' to '+paperWeek.end+' Central. '+(today<paperWeek.start?'Capture starts Monday. ':expired?'Capture closed. Pending results can still be checked. ':'Your normal scans can add paper picks. '):'Not started. Choose Start, then use your normal scans.';
+    const limit=hasWeek?'Paper week: '+paperWeek.start+' to '+paperWeek.end+' Central. '+(today<paperWeek.start?'Capture starts on '+paperWeek.start+'. ':expired?'Capture closed. Pending results can still be checked. ':'Your normal scans can add paper picks. '):'Not started. Choose Start, then use your normal scans.';
     $('paperStatus').textContent=limit+(paperMessage?' '+paperMessage:'');
     body.replaceChildren(); list.replaceChildren();
     for(const g of groups){
@@ -2720,7 +2724,12 @@ updateEVInputs();calculateEV();
   }
   $('paperStart').addEventListener('click',()=>{
     if(paperBusy)return;
-    const next=suggestedPaperWeek(Date.now());
+    const now=Date.now(),today=placedPeriod(new Date(now).toISOString(),'day');
+    if(canIncludePaperSunday(today,paperWeek)){
+      if(savePaper({...paperWeek,start:today}))paperMessage='Today is now included. Only upcoming games from normal scans can be added.';
+      renderPaperWeek();return;
+    }
+    const next=suggestedPaperWeek(now);
     if(paperWeek.start&&Object.keys(paperWeek.items).length&&!confirm('Replace the previous paper week on this browser? Copy its summary first if you want to keep it.'))return;
     if(savePaper(next))paperMessage='Paper tracking enabled on this browser.';
     renderPaperWeek();
