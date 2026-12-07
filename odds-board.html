@@ -551,6 +551,7 @@
       <p class="small-note">Hypothetical singles only. Saves the first eligible pregame scan price for each exact selection. No bets, paid scans, or changes to your real Bet Log. Use the same browser throughout the week.</p>
       <p class="small-note">Suggested scan times (Central): NFL and NBA around lunch; NHL 2–4 p.m. Scans outside these windows can still be captured.</p>
       <div class="actions"><button type="button" id="paperStart">Start paper week</button><button type="button" id="paperSettle" disabled>Check paper results (ESPN · free)</button><button type="button" id="paperCopy" disabled>Copy weekly summary</button></div>
+      <div class="actions"><a href="./paper-board.html" target="_blank" rel="noopener">Open separate Paper Board</a><button type="button" id="paperExport" disabled>Export paper scans</button></div>
       <p id="paperStatus" class="small-note" role="status" aria-live="polite"></p>
       <div class="overflow"><table class="study-table"><thead><tr><th>Projected cover</th><th>W–L–P</th><th>Pending</th><th>Hit rate</th><th>Simulated net</th></tr></thead><tbody id="paperSummary"></tbody></table></div>
       <p class="small-note">Flat 1 paper unit per selection. Simulated net is before fees. Pending and pushes don’t count toward hit rate. Multiple picks in one game may be related. A pick is omitted here if it was actually logged in this browser.</p>
@@ -1273,6 +1274,7 @@ function referenceFairMap(game,market,bookKey='pinnacle'){
     if(freshRows){const now=Date.now();rows.forEach(r=>{if(!Number.isFinite(r._cachedAt))r._cachedAt=now;});lastRenderSource=rows;lastScannedAt=now;
       const saved=rows.filter(r=>Date.parse(r.start||'')>now).filter(r=>{const sc=screenRow(r);return (sc.kind==='pass'||sc.parlay)&&!loggedPick(r);});
       if(paperReady)capturePaperScan(rows,now);
+      try{publishPaperFeed(rows,now);}catch(_){}
       const key=snapshotId(view.source,lastMode);retireOverlappingSnapshots(key,now);
       sourceSnapshots.set(key,{source:view.source,rows:saved,at:now,mode:lastMode});persistBoardCache();}
     const body=$('rows');body.replaceChildren();
@@ -2616,6 +2618,31 @@ updateEVInputs();calculateEV();
     }finally{button.disabled=false;}
   }
   $('refreshBetResults').addEventListener('click',refreshBetResults);
+  // Only paper-eligible market fields cross this boundary. No auth, account, or real log data.
+  function publishPaperFeed(entries,now){
+    const eligible=pickPaperCandidates(entries,now,{start:'0000-01-01',end:'9999-12-31',items:{}},true);
+    const picks=[...eligible.values()].slice(0,1500).map(p=>{
+      const {sport,day,quoteAt,start,game,player,team,market,outcome,point,book,odds,cover}=p;
+      return {sport,day,quoteAt,start,game,player,team,market,outcome,point,book,odds,cover};
+    });
+    const at=new Date(now).toISOString(),scan={at,picks};
+    const list=readPaperFeed();
+    if(list.at(-1)?.at===at)list.pop();
+    list.push(scan);
+    localStorage.setItem('augi.paperFeed.v1',JSON.stringify(list.slice(-32)));
+    $('paperExport').disabled=false;
+  }
+  function readPaperFeed(){
+    try{const saved=JSON.parse(localStorage.getItem('augi.paperFeed.v1')||'[]');return Array.isArray(saved)?saved:[];}catch(_){return [];}
+  }
+  $('paperExport').disabled=!readPaperFeed().length;
+  $('paperExport').addEventListener('click',()=>{
+    const blob=new Blob([JSON.stringify({v:1,scans:readPaperFeed()})],{type:'application/json'});
+    const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;
+    a.download='paper-scans-'+new Date().toISOString().slice(0,10)+'.json';
+    a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  });
+
   const PAPER_LABELS=['52.5%–<60%','60%–<70%','70%+','All paper picks'];
   const paperBand=p=>!Number.isFinite(p)||p<.525||p>1?-1:p<.60?0:p<.70?1:2;
   function paperAddDays(day,n){const d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);}
@@ -2627,7 +2654,7 @@ updateEVInputs();calculateEV();
   function canIncludePaperSunday(today,week){
     return !!week.start&&today===paperAddDays(week.start,-1)&&new Date(today+'T12:00:00Z').getUTCDay()===0;
   }
-  function pickPaperCandidates(entries,now,week){
+  function pickPaperCandidates(entries,now,week,byBook=false){
     const at=new Date(now).toISOString(),today=placedPeriod(at,'day'),out=new Map();
     if(!week.start||today<week.start||today>week.end)return out;
     for(const r of entries){
@@ -2637,7 +2664,7 @@ updateEVInputs();calculateEV();
       if(day<week.start||day>week.end||!SCHEDULE_ESPN[sport]||implied(odds)===null)continue;
       const sc=screenRow(r),cover=sc.math?.fair;
       if(sc.kind!=='pass'||paperBand(cover)<0)continue;
-      const id=JSON.stringify([sport,day,rowKey(r)]);
+      const id=JSON.stringify([sport,day,rowKey(r),...(byBook?[r.bookKey||r.book]:[])]);
       if(Object.hasOwn(week.items,id))continue;
       const prior=out.get(id);
       if(prior&&implied(prior.odds)<=implied(odds))continue;
