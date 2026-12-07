@@ -15,14 +15,14 @@ td{vertical-align:top}.legs{min-width:200px} summary{cursor:pointer;padding:5px 
 </style>
 <main>
 <header><span class="tag">SIMULATION ONLY</span><h1>Odds Board · Paper Lab</h1><p class="muted">A separate, no-login board. Passing picks are logged as one-unit paper singles. Feeling Lucky singles have their own success rate and do not count toward the regular totals or parlays.</p></header>
-<section><h2>Scans and results</h2><p class="muted">Run your normal search on the Odds Board. To collect Feeling Lucky picks, turn on Feeling Lucky singles before scanning. The hosted paper board reads that scan in the same browser. To share it across browsers, use <b>Bet Log → Paper tracking → Export paper scans</b> on the Odds Board, then import the JSON here. No passwords or real bet logs are included.</p>
-<div class="actions"><button id="sync">Read local scans</button><label>Import scan file <input id="importFile" type="file" accept=".json,application/json"></label><button id="settle">Check results (ESPN)</button><button id="copy">Copy summary</button></div>
+<section><h2>Scans and results</h2><p class="muted">Run a BettingPros search on the Odds Board. Fresh pregame passes, including Novig, are added automatically. To collect Feeling Lucky picks, turn on Feeling Lucky singles before scanning. The hosted paper board reads that scan in the same browser. To share it across browsers, use <b>Bet Log → Paper tracking → Export paper scans</b> on the Odds Board, then import the JSON here. Use the Odds Board’s <b>Paper Bet</b> button for a manual paper single. This imports up to one simulated unit per selection; it never sends a wager.</p>
+<div class="actions"><button id="sync">Read local scans</button><label>Import paper file <input id="importFile" type="file" accept=".json,application/json"></label><button id="settle">Check results (ESPN)</button><button id="copy">Copy summary</button></div>
 <label class="date">From (Central) <input id="from" type="date"></label> <label class="date">Through (Central) <input id="through" type="date"></label>
 <p id="status" role="status" aria-live="polite">Waiting for scans.</p></section>
 <section><h2>Results</h2><div class="scroll"><table><thead><tr><th>Group</th><th>W–L–P</th><th>Pending</th><th>Hit rate</th><th>Simulated net</th></tr></thead><tbody id="summary"></tbody></table></div>
 <p class="muted">Parlays use the three highest-cover passing selections available at one book from different games. Prices are multiplied for simulation, not quoted by a book. A push removes that leg; a loss loses the ticket.</p></section>
 <section><details open><summary>3-leg paper parlays</summary><div class="scroll"><table><thead><tr><th>Scan (CT)</th><th>Legs</th><th>Projected decimal payout</th><th>Result</th></tr></thead><tbody id="parlays"></tbody></table></div></details></section>
-<section><details><summary>Paper singles</summary><div class="scroll"><table><thead><tr><th>First scan (CT)</th><th>Selection</th><th>Cover</th><th>Odds / Book</th><th>Result</th></tr></thead><tbody id="singles"></tbody></table></div></details></section>
+<section><details><summary>Paper singles</summary><div class="scroll"><table><thead><tr><th>Recorded (CT)</th><th>Selection</th><th>Cover</th><th>Odds / Book</th><th>Result</th></tr></thead><tbody id="singles"></tbody></table></div></details></section>
 </main><script>'use strict';
   const SCHEDULE_ESPN={NBA:'basketball/nba',WNBA:'basketball/wnba',NFL:'football/nfl',NCAAF:'football/college-football',NCAAB:'basketball/mens-college-basketball',MLB:'baseball/mlb',NHL:'hockey/nhl'};
   const SCHEDULE_ABBR={PHO:'PHX',GS:'GSW',SA:'SAS',NY:'NYK',NO:'NOP',BRK:'BKN',UTAH:'UTA',WSH:'WAS',JAC:'JAX'};
@@ -120,7 +120,7 @@ td{vertical-align:top}.legs{min-width:200px} summary{cursor:pointer;padding:5px 
   }
 
 const LIVE_ESPN='https://site.api.espn.com/apis/site/v2/sports/';
-const STORE='augi.paperLab.v1',FEED='augi.paperFeed.v1',MAX_AGE=20*60*1000;
+const STORE='augi.paperLab.v1',FEED='augi.paperFeed.v1',MANUAL='augi.paperManual.v1',MAX_AGE=20*60*1000;
 const $=id=>document.getElementById(id);
 const datefmt=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'});
 const chicago=n=>{const p=Object.fromEntries(datefmt.formatToParts(n).map(x=>[x.type,x.value]));return p.year+'-'+p.month+'-'+p.day;};
@@ -132,12 +132,12 @@ const norm=x=>String(x??'').trim().toLowerCase();
 const matchup=p=>[p.sport,p.day,p.game.split(/\s*@\s*/).map(norm).sort().join('@')].join('|');
 const key=p=>JSON.stringify([matchup(p),norm(p.player),norm(p.market),norm(p.outcome),p.point]);
 const legKey=p=>JSON.stringify([key(p),norm(p.book),p.odds]);
-function clean(p,at){
+function clean(p,at,manual=false){
   if(!p||!Object.hasOwn(SCHEDULE_ESPN,p.sport)||!['game','market','outcome','book'].every(k=>plain(p[k])&&p[k].trim())||!/^.+\s@\s.+$/.test(p.game))return null;
   if(!dayValid(p.day)||!Number.isFinite(Date.parse(p.start))||Date.parse(p.start)<=at||p.day!==chicago(Date.parse(p.start)))return null;
-  if(!Number.isFinite(p.quoteAt)||at-p.quoteAt<0||at-p.quoteAt>MAX_AGE||!Number.isFinite(p.odds)||Math.abs(p.odds)<100||Math.abs(p.odds)>100000||/novig/i.test(p.book)||!Number.isFinite(p.cover)||p.cover<.45||p.cover>1||((p.cover<.525)!==(p.lucky===true)))return null;
+  if((!manual&&(!Number.isFinite(p.quoteAt)||at-p.quoteAt<0||at-p.quoteAt>MAX_AGE))||!Number.isFinite(p.odds)||Math.abs(p.odds)<100||Math.abs(p.odds)>100000||!Number.isFinite(p.cover)||p.cover<.45||p.cover>1||((p.cover<.525)!==(p.lucky===true)))return null;
   const {sport,day,quoteAt,start,game,market,outcome,book,odds,cover}=p;
-  return {sport,day,quoteAt,start,game,market,outcome,book,odds,cover,lucky:p.lucky===true,player:plain(p.player)?p.player:'—',team:plain(p.team)?p.team:'',point:p.point!==null&&p.point!==undefined&&p.point!==''&&Number.isFinite(+p.point)?+p.point:null,result:'pending',at:new Date(at).toISOString()};
+  return {sport,day,quoteAt,start,game,market,outcome,book,odds,cover,lucky:p.lucky===true,player:plain(p.player)?p.player:'—',team:plain(p.team)?p.team:'',manual,point:p.point!==null&&p.point!==undefined&&p.point!==''&&Number.isFinite(+p.point)?+p.point:null,result:'pending',at:new Date(at).toISOString()};
 }
 function chooseParlay(picks){
   const groups=new Map();
@@ -176,14 +176,25 @@ let data={singles:{},parlays:{}},busy=false;
 try{const parsed=JSON.parse(localStorage.getItem(STORE)||'null');if(parsed?.singles&&parsed?.parlays)data=parsed;}catch(_){}
 function notice(s){$('status').textContent=s;}
 function save(){try{localStorage.setItem(STORE,JSON.stringify(data));return true;}catch(_){return false;}}
-function ingest(scans,manual=false){
-  const n=ingestInto(data,scans);
-  if(n.singles||n.parlays||manual)notice((n.singles||n.parlays?n.singles+' paper single(s) and '+n.parlays+' 3-leg parlay(s) saved.':scans.length?'No new qualifying picks.':'No local scan packet. Run a normal Odds Board search or import a scan file.')+(save()?'':' Browser storage is unavailable.'));
+function ingestManualInto(db,picks,now=Date.now()){
+  let singles=0;
+  for(const raw of picks.slice(0,500)){
+    const at=Date.parse(raw?.recordedAt);
+    if(!Number.isFinite(at)||at>now||at<now-180*86400000)continue;
+    const p=clean(raw,at,true);if(!p)continue;
+    const k=key(p);if(Object.hasOwn(db.singles,k))continue;
+    db.singles[k]=p;singles++;
+  }
+  return singles;
+}
+function ingest(scans,manual=false,picks=[]){
+  const n=ingestInto(data,scans);n.singles+=ingestManualInto(data,picks);
+  if(n.singles||n.parlays||manual)notice((n.singles||n.parlays?n.singles+' paper single(s) and '+n.parlays+' 3-leg parlay(s) saved.':(scans.length||picks.length)?'No new qualifying picks.':'No local scan packet. Run a normal Odds Board search or import a scan file.')+(save()?'':' Browser storage is unavailable.'));
   render();
 }
-function sync(manual=false){try{const list=JSON.parse(localStorage.getItem(FEED)||'[]');ingest(Array.isArray(list)?list:[],manual);}catch(_){if(manual)notice('Could not read local scans. Use a scan file.');}}
+function sync(manual=false){try{const list=JSON.parse(localStorage.getItem(FEED)||'[]'),picks=JSON.parse(localStorage.getItem(MANUAL)||'[]');ingest(Array.isArray(list)?list:[],manual,Array.isArray(picks)?picks:[]);}catch(_){if(manual)notice('Could not read local scans. Use a scan file.');}}
 function inRange(at){const d=chicago(Date.parse(at));return (!$('from').value||d>=$('from').value)&&(!$('through').value||d<=$('through').value);}
-function pickText(p){return [p.lucky?'Feeling Lucky':'',p.sport,p.game,p.player==='—'?'':p.player,p.market,p.outcome,p.point].filter(x=>x!==''&&x!=null).join(' · ');}
+function pickText(p){return [p.manual?'Manual paper':'',p.lucky?'Feeling Lucky':'',p.sport,p.game,p.player==='—'?'':p.player,p.market,p.outcome,p.point].filter(x=>x!==''&&x!=null).join(' · ');}
 const quote=p=>(p.odds>=100?'+':'')+p.odds+' · '+p.book;
 const cov=p=>(p.cover*100).toFixed(1)+'%';
 function rollup(){
@@ -244,7 +255,7 @@ async function settle(){
 }
 $('sync').addEventListener('click',()=>sync(true));
 $('importFile').addEventListener('change',async e=>{
-  try{const f=e.target.files[0];if(!f)return;if(f.size>15e6)throw Error();const j=JSON.parse(await f.text());if(j.v!==1||!Array.isArray(j.scans))throw Error();ingest(j.scans,true);}
+  try{const f=e.target.files[0];if(!f)return;if(f.size>15e6)throw Error();const j=JSON.parse(await f.text());if(j.v!==1||(!Array.isArray(j.scans)&&!Array.isArray(j.manualPicks)))throw Error();ingest(Array.isArray(j.scans)?j.scans:[],true,Array.isArray(j.manualPicks)?j.manualPicks:[]);}
   catch(_){notice('Not a valid paper-scan JSON file.');}finally{e.target.value='';}
 });
 $('settle').addEventListener('click',settle);
@@ -253,7 +264,7 @@ $('copy').addEventListener('click',async()=>{
   const summary=['Paper Lab · '+($('from').value||'All dates')+' to '+($('through').value||'latest')+' (Central)',...rollup().map(r=>r[0]+': '+r[1]+' W–L–P, '+r[2]+' pending, '+r[3]+' hit, '+r[4]+' simulated net')].join('\n');
   try{await navigator.clipboard.writeText(summary);notice('Summary copied.');}catch(_){notice('Clipboard unavailable. A screenshot of Results works too.');}
 });
-window.addEventListener('storage',e=>{if(e.key===FEED)sync();});
+window.addEventListener('storage',e=>{if(e.key===FEED||e.key===MANUAL)sync();});
 window.addEventListener('focus',()=>sync());
 sync();
 

@@ -851,7 +851,7 @@ function showView() {
     }
     if(expected==='array'&&!Array.isArray(data)) throw Error('Unexpected API response: array expected.');
     if(expected==='object'&&(data===null||Array.isArray(data)||typeof data!=='object')) throw Error('Unexpected API response: game object expected.');
-    return {data,remaining:resp.headers.get('x-requests-remaining'),cache:resp.headers.get('x-odds-cache')};
+    return {data,remaining:resp.headers.get('x-requests-remaining'),cache:resp.headers.get('x-odds-cache'),bpCache:resp.headers.get('x-bp-cache')};
   }
   function priceLabel(n) {return Number.isFinite(n)?(n>0?'+'+n:String(n)):'—';}
 
@@ -1273,8 +1273,10 @@ function referenceFairMap(game,market,bookKey='pinnacle'){
     const freshRows=rows!==lastRenderSource&&rows.length>0;
     if(freshRows){const now=Date.now();rows.forEach(r=>{if(!Number.isFinite(r._cachedAt))r._cachedAt=now;});lastRenderSource=rows;lastScannedAt=now;
       const saved=rows.filter(r=>Date.parse(r.start||'')>now).filter(r=>{const sc=screenRow(r);return (sc.kind==='pass'||sc.parlay)&&!loggedPick(r);});
-      if(paperReady)capturePaperScan(rows,now);
-      try{publishPaperFeed(rows,now);}catch(_){}
+      if(view.source==='bp'){
+        if(paperReady)capturePaperScan(rows,now);
+        try{publishPaperFeed(rows,now);}catch(_){}
+      }
       const key=snapshotId(view.source,lastMode);retireOverlappingSnapshots(key,now);
       sourceSnapshots.set(key,{source:view.source,rows:saved,at:now,mode:lastMode});persistBoardCache();}
     const body=$('rows');body.replaceChildren();
@@ -1318,6 +1320,11 @@ function referenceFairMap(game,market,bookKey='pinnacle'){
       putCell(tr,stakeString(sc.stake));
       const act=document.createElement('td');
       if(sc.kind==='pass'){const single=document.createElement('button');single.type='button';single.className='smallbtn';single.textContent=oldQuote?'Log bet already placed':sc.lucky?'🍀 Lucky single · Log':'I placed this · Log';single.addEventListener('click',()=>openSingleEditor(r));act.append(single);}
+      if(sc.kind==='pass'&&!oldQuote&&r.quoteState!=='unconfirmed'&&r.feed==='bp'){
+        const pb=document.createElement('button');pb.type='button';pb.className='smallbtn';pb.textContent='Paper Bet';
+        pb.title='Log one simulated unit in Paper Lab. No real bet is placed.';
+        pb.addEventListener('click',()=>{if(logManualPaper(r)){pb.textContent='Paper saved';pb.disabled=true;}});act.append(pb);
+      }
       if(sc.parlay){const add=document.createElement('button');add.type='button';add.className='smallbtn cover-chip cover-'+coverBand(sc.math.fair);add.textContent='+ Slip · '+COVER_NAMES[coverBand(sc.math.fair)]+' '+coverLabel(sc.math.fair);add.title=oldQuote?'Old quote; draft remains available. Run Sentinel and verify in the app.':'Add eligible leg to draft (no bet placed)';add.addEventListener('click',()=>addSlip(r));act.append(add);}
       const detailBtn=document.createElement('button');detailBtn.className='smallbtn';detailBtn.type='button';detailBtn.style.marginLeft='5px';detailBtn.textContent='Notes';detailBtn.setAttribute('aria-expanded','false');act.append(detailBtn);
       const noteText=lineNotes.get(rowNoteKey(r));if(noteText){const mini=document.createElement('div');mini.className='note-mini';mini.textContent='Personal note saved';act.append(mini);}
@@ -1798,7 +1805,10 @@ function referenceFairMap(game,market,bookKey='pinnacle'){
         status('Loading '+sport+' screener props and best available sportsbook prices…');
         const day=ctScheduleDay(0),date=day.slice(0,4)+'-'+day.slice(4,6)+'-'+day.slice(6);
         const path='/props?sport='+encodeURIComponent(sport)+'&date='+date+'&pages='+pages+'&ev_only=1'+(choice==='all'?'':'&market_id='+encodeURIComponent(choice));
-        const {data}=await request(path,'object'),results=parseScreenProps(data),debug=data.debug||{};
+        const {data,bpCache}=await request(path,'object'),results=parseScreenProps(data),debug=data.debug||{};
+        const fetched=Date.parse(data._meta?.fetched_at||'');
+        const quoteAt=Number.isFinite(fetched)?fetched:bpCache==='hit'?-1:Date.now();
+        results.forEach(r=>{r._cachedAt=quoteAt;});
         rows=results;lastMode='bp';if(!rows.length&&!data._meta?.partial)clearEmptyScan();render();
         if(rows.length){await enrichScheduleFromOriginal({automatic:true});void findPhotos({automatic:true});}
         const matched=results.filter(r=>$('bpApp').value==='all'||r.app===$('bpApp').value).length;
@@ -2618,6 +2628,21 @@ updateEVInputs();calculateEV();
     }finally{button.disabled=false;}
   }
   $('refreshBetResults').addEventListener('click',refreshBetResults);
+  const PAPER_MANUAL_KEY='augi.paperManual.v1';
+  function logManualPaper(r){
+    const now=Date.now(),sc=screenRow(r),cover=sc.math?.fair,lucky=sc.lucky===true,sport=sourceSport(r),odds=Number(r.price),age=now-r._cachedAt;
+    if(r.feed!=='bp'||sc.kind!=='pass'||paperBand(cover,lucky)<0||!(Date.parse(r.start)>now)||!Number.isFinite(age)||age<0||age>QUOTE_MAX_AGE||r.quoteState==='unconfirmed'||!SCHEDULE_ESPN[sport]||implied(odds)===null){
+      status('Paper pick not saved: a fresh passing BettingPros quote is required.','warn');return false;
+    }
+    const {start,game,player,team,market,outcome,point,book}=r;
+    const p={sport,day:gameDay(r),start,game,player,team,market,outcome,point,book,odds,cover,lucky,recordedAt:new Date(now).toISOString()};
+    try{
+      const saved=JSON.parse(localStorage.getItem(PAPER_MANUAL_KEY)||'[]'),queue=Array.isArray(saved)?saved:[];
+      if(!queue.some(x=>x.sport===sport&&x.day===p.day&&rowKey(x)===rowKey(p)))queue.push(p);
+      localStorage.setItem(PAPER_MANUAL_KEY,JSON.stringify(queue.slice(-500)));
+      status('One paper unit saved. Open Paper Lab → Paper singles. No real bet.','good');return true;
+    }catch(_){status('Paper pick not saved: browser storage unavailable.','warn');return false;}
+  }
   // Only paper-eligible market fields cross this boundary. No auth, account, or real log data.
   function publishPaperFeed(entries,now){
     const eligible=pickPaperCandidates(entries,now,{start:'0000-01-01',end:'9999-12-31',items:{}},true);
@@ -2659,7 +2684,7 @@ updateEVInputs();calculateEV();
     if(!week.start||today<week.start||today>week.end)return out;
     for(const r of entries){
       const start=Date.parse(r.start||''),age=now-r._cachedAt;
-      if(!(start>now)||!Number.isFinite(age)||age<0||age>QUOTE_MAX_AGE||r.quoteState==='unconfirmed'||/novig/i.test([r.book,r.bookKey,r.app].join(' ')))continue;
+      if(!(start>now)||!Number.isFinite(age)||age<0||age>QUOTE_MAX_AGE||r.quoteState==='unconfirmed')continue;
       const day=gameDay(r),sport=sourceSport(r),odds=Number(r.price);
       if(day<week.start||day>week.end||!SCHEDULE_ESPN[sport]||implied(odds)===null)continue;
       const sc=screenRow(r),cover=sc.math?.fair,lucky=sc.lucky===true;
