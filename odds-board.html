@@ -458,7 +458,7 @@
       <label><input id="sweetOnly" type="checkbox"> 🎯 Sweet Spot only</label>
       <label><input id="feelingLucky" type="checkbox"> 🍀 Feeling Lucky singles</label>
       <label for="screenView">Review lines</label><select id="screenView" style="min-width:172px;width:auto"><option value="pass">Passing singles</option><option value="outlier">$1 outlier singles</option><option value="skip">Skipped singles</option><option value="unverified">Unverified</option><option value="parlay">Parlay legs (45–80%)</option><option value="all">All statuses</option></select>
-      <label for="boardSort">Sort</label><select id="boardSort" style="width:auto;min-width:140px"><option value="start">Game time</option><option value="net">Net EV · highest</option><option value="blend">Best blended edge</option><option value="cover">Cover · highest</option></select>
+      <label for="boardSort">Sort</label><select id="boardSort" style="width:auto;min-width:140px"><option value="start">Game time</option><option value="net">Net EV · highest</option><option value="blend">Best blended edge</option><option value="cover">Cover · highest</option><option value="focus">52.5%–&lt;60% first · then net EV</option></select>
       <label for="globalSearch">Search combined results</label><input id="globalSearch" type="search" style="width:140px;min-height:35px" placeholder="Player / book">
       <button id="savedPicks" type="button" class="smallbtn">Saved picks · all sports</button>
       <button id="showPhotos" type="button" class="smallbtn">Refresh player photos (ESPN)</button>
@@ -612,6 +612,9 @@
     <h3>Bet result study · 5% cover bands</h3>
     <div class="actions"><label for="studyType">Selections</label><select id="studyType" style="max-width:190px"><option value="single">Singles</option><option value="leg">Parlay legs</option></select><label for="studyScope">Placed dates</label><select id="studyScope" style="max-width:190px"><option value="all">All dates</option><option value="day">Selected day</option><option value="week">Selected week</option><option value="month">Selected month</option></select></div>
     <p id="studySummary" class="small-note" aria-live="polite">Waiting for logged bets.</p>
+    <h4>Focus comparison: 52.5%–&lt;60% vs. 60%+</h4>
+    <div class="overflow"><table class="study-table"><thead><tr><th>Projected cover at logging</th><th>W–L–P</th><th>Pending</th><th>Hit rate</th><th>Avg prediction</th><th>Confirmed net $</th></tr></thead><tbody id="focusStudyRows"></tbody></table></div>
+    <p id="focusStudyNote" class="small-note"></p>
     <div class="overflow"><table class="study-table"><thead><tr><th>Projected cover</th><th>Logged</th><th>Pending result</th><th>W–L–P</th><th>Avg prediction*</th><th>Hit rate*</th><th>Difference*</th><th>Confirmed net $</th></tr></thead><tbody id="studyRows"><tr><td colspan="8" class="empty">No logged bets yet.</td></tr></tbody></table></div>
     <p class="small-note">*Prediction average, hit rate and difference use only graded wins and losses; pushes and Pending results are excluded. Difference is hit rate minus average projected cover in percentage points. Small samples can swing sharply. Single net uses only actual confirmed returns; parlay profit is not assigned to individual legs. Historical imports without an original cover snapshot remain Unknown. These results are for reviewing the 52.5% threshold, not automatic changes to the calculator.</p>
     <div class="actions"><label for="logPeriod">Track by</label><select id="logPeriod" style="max-width:180px"><option value="day">Daily</option><option value="week">Weekly</option><option value="month">Monthly</option></select><span class="hint">Grouped by the date placed (Central time). Profit uses confirmed returns only.</span></div>
@@ -1060,6 +1063,13 @@ function referenceFairMap(game,market,bookKey='pinnacle'){
   const coverBand=p=>!Number.isFinite(p)||p<0||p>1?0:p<.45?1:p<.50?2:p<.55?3:p<.60?4:p<.65?5:p<.70?6:p<.75?7:p<.80?8:9;
   const COVER_NAMES=['Unknown cover','Long Shot','Feeling Lucky','On the Line','Slight Lean','Lean','Solid','Strong','Heavy Favorite','High Cover'];
   const COVER_RANGES=['Unknown cover','<45%','45–<50%','50–<55%','55–<60%','60–<65%','65–<70%','70–<75%','75–<80%','80%+'];
+  const inFocusCover=p=>Number.isFinite(p)&&p>=.525&&p<.60;
+  function compareFocusedCover(a,b){
+    const priority=Number(inFocusCover(b?.fair))-Number(inFocusCover(a?.fair));
+    if(priority)return priority;
+    const grade=m=>Number.isFinite(m?.net)?m.net:-Infinity;
+    return grade(b)-grade(a)||0;
+  }
   const coverLabel=p=>Number.isFinite(p)?(p*100).toFixed(1)+'%':'—';
   function kitFee(book,offered){
     const name=String(book||'').toLowerCase();
@@ -1259,7 +1269,9 @@ function referenceFairMap(game,market,bookKey='pinnacle'){
   $('globalSearch').addEventListener('input',render);
   $('savedPicks').addEventListener('click',()=>{$('displaySources').value='combined';$('screenView').value='pass';$('passesOnly').checked=true;$('globalSearch').value='';saveDisplay();status('Showing saved qualifying singles across all scanned sports. Choose Parlay legs to see eligible cached legs; recheck old prices before drafting.','good');});
   $('screenView').addEventListener('change',()=>{$('passesOnly').checked=$('screenView').value==='pass';render();});
-  $('boardSort').addEventListener('change',render);
+  const BOARD_SORT_KEY='augi.boardSort.v1';
+  try{const value=localStorage.getItem(BOARD_SORT_KEY);if(['start','net','blend','cover','focus'].includes(value))$('boardSort').value=value;}catch(_){}
+  $('boardSort').addEventListener('change',()=>{try{localStorage.setItem(BOARD_SORT_KEY,$('boardSort').value);}catch(_){}render();});
   $('showLoggedPicks').addEventListener('change',render);
   $('sweetOnly').addEventListener('change',render);
   $('feelingLucky').addEventListener('change',()=>{if($('feelingLucky').checked){$('screenView').value='pass';$('passesOnly').checked=true;}saveDisplay();});
@@ -1298,6 +1310,7 @@ function referenceFairMap(game,market,bookKey='pinnacle'){
     $('screenDiagnosis').textContent=counts.unverified?(counts.pass===0?'No verified singles to show. ':'')+'Unverified: '+topReasons.join(' / ')+(bpWithoutModel?' · BettingPros rows have no model probability. The updated Worker must be deployed, and the provider must supply that field; then rescan.':''):'';
     const screenView=$('screenView').value;const shown=(screenView==='all'?eligible:eligible.filter(r=>screenView==='parlay'?isParlayReview(r):screenView==='outlier'?(screenRow(r).kind==='pass'&&screenRow(r).outlier):screenRow(r).kind===screenView)).filter(r=>!$('sweetOnly').checked||isSweetSpot(r));
     const sort=$('boardSort').value;if(sort!=='start')shown.sort((a,b)=>{
+      if(sort==='focus')return compareFocusedCover(screenRow(a).math,screenRow(b).math)||sortLines(a,b);
       const value=r=>{const m=screenRow(r).math;return !m?-Infinity:sort==='net'?m.net:sort==='blend'?m.blendNet:m.fair;};
       return value(b)-value(a)||sortLines(a,b);
     });
@@ -2484,12 +2497,38 @@ updateEVInputs();calculateEV();
     placedSingles.push(entry);logSelectedDate=placedDate;logVisibleMonth=placedDate.slice(0,7);$('logAllDates').checked=false;persistSingles();
     message.textContent='Saved as Pending on '+placedDate+'. Refresh ESPN results when the game is final. Original cover and EV remain Unknown.';
   });
+  function focusCoverResults(picks,isLeg){
+    const groups=['52.5%–<60%','60%+'].map(label=>({label,won:0,lost:0,push:0,pending:0,prediction:0,net:0,returns:0}));
+    for(const pick of picks){
+      const p=pick.cover;if(!Number.isFinite(p)||p<.525||p>1)continue;
+      const g=groups[inFocusCover(p)?0:1],state=['won','lost','push'].includes(pick.result)?pick.result:'pending';
+      g[state]++;
+      if(state==='won'||state==='lost')g.prediction+=p;
+      if(!isLeg&&state!=='pending'&&Number.isFinite(pick.payout)&&Number.isFinite(pick.stake)&&!pick.payoutNote){g.net+=pick.payout-pick.stake;g.returns++;}
+    }
+    return groups.map(g=>{
+      const n=g.won+g.lost;
+      return {...g,n,hit:n?g.won/n:null,average:n?g.prediction/n:null};
+    });
+  }
+  function renderFocusStudy(selected,isLeg){
+    const body=$('focusStudyRows');body.replaceChildren();
+    const groups=focusCoverResults(selected.map(({pick})=>pick),isLeg);
+    for(const g of groups){
+      const tr=document.createElement('tr'),net=isLeg||!g.returns?'—':(g.net>=0?'+':'−')+money(Math.abs(g.net))+' ('+g.returns+' confirmed)';
+      for(const value of [g.label,g.won+'–'+g.lost+'–'+g.push,g.pending,coverLabel(g.hit),coverLabel(g.average),net])putCell(tr,String(value));
+      body.append(tr);
+    }
+    const known=groups.some(g=>g.n);
+    $('focusStudyNote').textContent=(!known?'No settled wins or losses with saved cover in either group. ':groups.some(g=>g.n<30)?'Fewer than 30 wins and losses in at least one group; treat this comparison as preliminary. ':'This compares logged results, not future performance. ')+(isLeg?'Parlay legs can be correlated. ':'A higher hit rate does not necessarily mean higher profit. ')+'Pushes, pending and missing cover are excluded from hit rate.';
+  }
   function renderCoverStudy(){
     const isLeg=$('studyType').value==='leg',scope=$('studyScope').value,entries=[];
     if(isLeg){for(const slip of placedParlays)for(const leg of slip.legs||[])entries.push({pick:leg,at:slip.at});}
     else for(const single of placedSingles)entries.push({pick:single,at:single.at});
     const selectedPeriod=scope==='all'?'':scope==='month'?logVisibleMonth:placedPeriod(logSelectedDate+'T12:00:00-06:00',scope);
     const selected=scope==='all'?entries:entries.filter(e=>placedPeriod(e.at||new Date().toISOString(),scope)===selectedPeriod);
+    renderFocusStudy(selected,isLeg);
     const groups=Array.from({length:COVER_NAMES.length},()=>({logged:0,pending:0,won:0,lost:0,push:0,prediction:0,graded:0,net:0,returns:0,cutoffLucky:0,cutoffRegular:0}));
     for(const {pick} of selected){
       const band=coverBand(pick.cover),g=groups[band],state=['won','lost','push'].includes(pick.result)?pick.result:'pending';
